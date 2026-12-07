@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="pt-br">
 	<head>
 		<meta charset="UTF-8" />
@@ -16,9 +16,10 @@
 			(async (L, w) => {
 				/* redireciona tudo de '/radio/' para outro dominio sem tratar*/
 				if (/^\/radio(\/|$)/i.test(L.pathname)) {
-					const to = /\.github\.io\/?/i.test(L.hostname)
-						? 'jcem-radio.github.io'
-						: 'radioamador.jcem.pro';
+					const to =
+						/\.github\.io\/?/i.test(L.hostname) ?
+							'jcem-radio.github.io'
+						:	'radioamador.jcem.pro';
 
 					L.href = `https://${to}${L.pathname.split('/radio')[1]}${
 						L.search
@@ -37,9 +38,9 @@
 					return (
 						(s ? '' : x.protocol + '//') +
 						x.hostname.toLowerCase() +
-						(x.port && !/^(80|443)$/.test(x.port)
-							? ':' + x.port
-							: '') +
+						(x.port && !/^(80|443)$/.test(x.port) ?
+							':' + x.port
+						:	'') +
 						p +
 						(x.search || '')
 					);
@@ -54,6 +55,7 @@
 						/^\/\s*404\.html(\/|\?)/gi,
 						'/',
 					);
+					console.log(p);
 					if (/\/[^/]*\.[^/]*$/.test(p)) throw 4;
 					try {
 						const r = await fetch(
