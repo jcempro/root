@@ -785,6 +785,112 @@ function distribuirShards(registros, dados, banco) {
   return arquivos;
 }
 
+// _i.caminus/gestao/permissoes.ts
+import { lstat, readFile } from "node:fs/promises";
+
+// _i.caminus/nucleo/campos.ts
+function campos(valor2, nomes, opcionais = false) {
+  if (typeof valor2 !== "object" || valor2 === null || Array.isArray(valor2)) return false;
+  const prototipo = Object.getPrototypeOf(valor2);
+  if (prototipo !== null && prototipo !== Object.prototype) return false;
+  const chaves = Reflect.ownKeys(valor2);
+  if (!opcionais && chaves.length !== nomes.length) return false;
+  return chaves.every((chave2) => {
+    if (typeof chave2 !== "string" || !nomes.includes(chave2)) return false;
+    const campo = Object.getOwnPropertyDescriptor(valor2, chave2);
+    return campo?.enumerable === true && Object.hasOwn(campo, "value");
+  });
+}
+function identificador(valor2) {
+  return typeof valor2 === "string" && valor2.length > 0 && valor2.trim() === valor2;
+}
+
+// _i.caminus/nucleo/autoridade.ts
+var acoes = ["criar", "alterar", "remover"];
+function contextoAtivo(contexto) {
+  if (!campos(contexto, ["instalacao", "ativa", "permissoes"]) || !identificador(contexto.instalacao) || contexto.ativa !== true) return false;
+  const perms = contexto.permissoes;
+  return campos(perms, acoes, true) && Object.values(perms).every((v) => typeof v === "boolean");
+}
+function autorizar(contexto, acao2, entidade, titular) {
+  if (!contextoAtivo(contexto)) return false;
+  const perms = contexto.permissoes;
+  if (acao2 !== "criar" && acao2 !== "alterar" && acao2 !== "remover") {
+    return false;
+  }
+  if (!Object.hasOwn(perms, acao2) || perms[acao2] !== true) return false;
+  if (!campos(entidade, ["tipo", "id"]) || !identificador(entidade.tipo) || !identificador(entidade.id)) return false;
+  if (acao2 === "criar") {
+    if (titular !== null) {
+      return false;
+    }
+  } else {
+    if (!campos(titular, ["canal", "instalacao", "tipo", "id"]) || titular.canal !== "institucional" || titular.instalacao !== contexto.instalacao || titular.tipo !== entidade.tipo || titular.id !== entidade.id) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// _i.caminus/gestao/permissoes.ts
+var acoes2 = ["criar", "alterar", "remover"];
+function recusar() {
+  throw Error("Gest\xE3o n\xE3o autorizada. Confira a pol\xEDtica e o acesso \xE0 opera\xE7\xE3o.");
+}
+async function lerConfiguracao(nome) {
+  const arquivo = "_i.actions/" + nome + ".json";
+  if (!(await lstat("_i.actions")).isDirectory() || !(await lstat(arquivo)).isFile()) recusar();
+  const texto = new TextDecoder("utf-8", { fatal: true }).decode(await readFile(arquivo));
+  const dados = JSON.parse(texto);
+  function contar(valor2) {
+    if (!valor2 || typeof valor2 !== "object") return 0;
+    return (Array.isArray(valor2) ? 0 : Object.keys(valor2).length) + Object.values(valor2).reduce((n, v) => n + contar(v), 0);
+  }
+  let chaves = contar(dados), aspas = false;
+  for (let i = 0; i < texto.length; i++) {
+    if (aspas && texto[i] === "\\") i++;
+    else if (texto[i] === '"') aspas = !aspas;
+    else if (!aspas && texto[i] === ":") chaves--;
+  }
+  if (chaves !== 0) recusar();
+  return dados;
+}
+function validarGestao(p) {
+  if (!campos(p, ["issues", "integracoes"])) recusar();
+  const { issues, integracoes } = p;
+  if (!campos(issues, ["ativa", ...acoes2]) || typeof issues.ativa !== "boolean" || !acoes2.every((a) => ["nenhum", "autenticado", "colaborador", "proprietario"].includes(issues[a])))
+    recusar();
+  function limite(x) {
+    return typeof x.ativa === "boolean" && campos(x.permissoes, acoes2, true) && Object.values(x.permissoes).every((v) => typeof v === "boolean");
+  }
+  if (!campos(integracoes, ["ativa", "permissoes", "instalacoes"]) || !limite(integracoes)) recusar();
+  const lista = integracoes.instalacoes;
+  if (!lista || typeof lista !== "object" || !campos(lista, Object.keys(lista))) recusar();
+  for (const [id3, item] of Object.entries(lista)) {
+    if (!identificador(id3) || !campos(item, ["ativa", "permissoes"]) || !limite(item)) recusar();
+  }
+  return p;
+}
+async function lerGestao() {
+  return validarGestao(await lerConfiguracao("politica"));
+}
+function exigirIssue(p, acao2, ator, acesso) {
+  const { issues } = validarGestao(p);
+  const nivel = issues[acao2];
+  if (!issues.ativa || !acoes2.includes(acao2) || acesso?.ator !== ator || acesso.autenticado !== true || nivel === "nenhum" || acesso[nivel] !== true) recusar();
+}
+function delegar(p, origem) {
+  const global = validarGestao(p).integracoes;
+  if (!global.ativa || !contextoAtivo(origem) || !Object.hasOwn(global.instalacoes, origem.instalacao)) recusar();
+  const local = global.instalacoes[origem.instalacao];
+  if (!local.ativa) recusar();
+  const permissoes = Object.fromEntries(acoes2.map((a) => [a, [global, local, origem].every(
+    (x) => Object.hasOwn(x.permissoes, a) && x.permissoes[a] === true
+  )]));
+  if (!Object.values(permissoes).some(Boolean)) recusar();
+  return { ...origem, permissoes };
+}
+
 // _i.caminus/gestao/operacoes.ts
 import { createHash } from "node:crypto";
 
@@ -829,23 +935,6 @@ function alocar(proximo, ocupados) {
     }
   }
   throw new Error("Espa\xE7o de c\xF3digos esgotado.");
-}
-
-// _i.caminus/nucleo/campos.ts
-function campos(valor2, nomes, opcionais = false) {
-  if (typeof valor2 !== "object" || valor2 === null || Array.isArray(valor2)) return false;
-  const prototipo = Object.getPrototypeOf(valor2);
-  if (prototipo !== null && prototipo !== Object.prototype) return false;
-  const chaves = Reflect.ownKeys(valor2);
-  if (!opcionais && chaves.length !== nomes.length) return false;
-  return chaves.every((chave2) => {
-    if (typeof chave2 !== "string" || !nomes.includes(chave2)) return false;
-    const campo = Object.getOwnPropertyDescriptor(valor2, chave2);
-    return campo?.enumerable === true && Object.hasOwn(campo, "value");
-  });
-}
-function identificador(valor2) {
-  return typeof valor2 === "string" && valor2.length > 0 && valor2.trim() === valor2;
 }
 
 // _i.caminus/nucleo/lote.ts
@@ -1070,33 +1159,6 @@ async function identificar(instalacao, lote, historico) {
   return { chave: chave2, hash, situacao };
 }
 
-// _i.caminus/nucleo/autoridade.ts
-var acoes = ["criar", "alterar", "remover"];
-function contextoAtivo(contexto) {
-  if (!campos(contexto, ["instalacao", "ativa", "permissoes"]) || !identificador(contexto.instalacao) || contexto.ativa !== true) return false;
-  const perms = contexto.permissoes;
-  return campos(perms, acoes, true) && Object.values(perms).every((v) => typeof v === "boolean");
-}
-function autorizar(contexto, acao2, entidade, titular) {
-  if (!contextoAtivo(contexto)) return false;
-  const perms = contexto.permissoes;
-  if (acao2 !== "criar" && acao2 !== "alterar" && acao2 !== "remover") {
-    return false;
-  }
-  if (Object.hasOwn(perms, acao2) && perms[acao2] !== true) return false;
-  if (!campos(entidade, ["tipo", "id"]) || !identificador(entidade.tipo) || !identificador(entidade.id)) return false;
-  if (acao2 === "criar") {
-    if (titular !== null) {
-      return false;
-    }
-  } else {
-    if (!campos(titular, ["canal", "instalacao", "tipo", "id"]) || titular.canal !== "institucional" || titular.instalacao !== contexto.instalacao || titular.tipo !== entidade.tipo || titular.id !== entidade.id) {
-      return false;
-    }
-  }
-  return true;
-}
-
 // _i.caminus/nucleo/plano.ts
 var exigencias = {
   criar: ["criar"],
@@ -1300,7 +1362,8 @@ async function reconstituir(eventos, limite) {
     let resultado;
     try {
       resultado = projetar(
-        { instalacao: evento2.instalacao, ativa: true, permissoes: {} },
+        // Reproduz somente eventos já aceitos, sem autorizar novas gravações.
+        { instalacao: evento2.instalacao, ativa: true, permissoes: { criar: true, alterar: true, remover: true } },
         loteNormalizado,
         vinculos,
         evento2.inicio,
@@ -1336,7 +1399,7 @@ async function reconstituir(eventos, limite) {
 // _i.caminus/gestao/operacoes.ts
 function* permutacoesChaves(pedido) {
   if (!campos(pedido, ["tipo", "seletor", "destino"], true) || !Object.hasOwn(pedido, "tipo")) {
-    recusar("Campos inv\xE1lidos no pedido.");
+    recusar2("Campos inv\xE1lidos no pedido.");
   }
   const { tipo } = pedido;
   if (tipo === "criar" && campos(pedido, ["tipo", "destino"]) && typeof pedido.destino === "string") {
@@ -1346,11 +1409,11 @@ function* permutacoesChaves(pedido) {
     return;
   }
   if (tipo !== "alterar" && tipo !== "remover" || !campos(pedido, tipo === "alterar" ? ["tipo", "seletor", "destino"] : ["tipo", "seletor"])) {
-    recusar("Campos inv\xE1lidos no pedido.");
+    recusar2("Campos inv\xE1lidos no pedido.");
   }
   const { seletor: seletor2 } = pedido;
   if (!(campos(seletor2, ["codigo"]) && "codigo" in seletor2 && typeof seletor2.codigo === "string") && !(campos(seletor2, ["atual"]) && "atual" in seletor2 && typeof seletor2.atual === "string")) {
-    recusar("Seletor inv\xE1lido no pedido.");
+    recusar2("Seletor inv\xE1lido no pedido.");
   }
   if (tipo === "remover") {
     yield { tipo, seletor: seletor2 };
@@ -1358,7 +1421,7 @@ function* permutacoesChaves(pedido) {
     return;
   }
   const { destino } = pedido;
-  if (typeof destino !== "string") recusar("Destino inv\xE1lido no pedido.");
+  if (typeof destino !== "string") recusar2("Destino inv\xE1lido no pedido.");
   yield { tipo, seletor: seletor2, destino };
   yield { tipo, destino, seletor: seletor2 };
   yield { seletor: seletor2, tipo, destino };
@@ -1374,7 +1437,7 @@ function gerarHashPedido(pedido, anterior) {
     const hash = hashDePermutacao(variante);
     if (anterior === void 0 || hash === anterior) return hash;
   }
-  return recusar("A Issue j\xE1 teve outro pedido aceito. Abra uma nova Issue.");
+  return recusar2("A Issue j\xE1 teve outro pedido aceito. Abra uma nova Issue.");
 }
 var maximo = BigInt(caminus_default.banco.maximo);
 var alfabeto = Array.from(caminus_default.banco.alfabeto);
@@ -1383,7 +1446,7 @@ var vocabulario = {
   alterar: ["alterar", "altere", "trocar", "troque", "mudar", "mude"],
   remover: ["remover", "remova", "excluir", "exclua", "apagar", "apague"]
 };
-function recusar(mensagem) {
+function recusar2(mensagem) {
   throw new Error(mensagem);
 }
 function chave(texto) {
@@ -1393,13 +1456,13 @@ function intencao(texto) {
   for (const tipo of ["criar", "alterar", "remover"]) {
     if (vocabulario[tipo].includes(chave(texto))) return tipo;
   }
-  return recusar("Use uma \xFAnica opera\xE7\xE3o afirmativa: criar, alterar ou remover.");
+  return recusar2("Use uma \xFAnica opera\xE7\xE3o afirmativa: criar, alterar ou remover.");
 }
 function valor(texto) {
   const delimitado = /^(?:<([^<>\s]+)>|`([^`\s]+)`)[.!?]?$/.exec(texto);
   if (delimitado) return delimitado[1] ?? delimitado[2];
   if (/[<>\s`]/.test(texto) || /[.,;:!?)\]]$/.test(texto)) {
-    recusar("Delimite o valor entre < e > e use apenas um valor por campo.");
+    recusar2("Delimite o valor entre < e > e use apenas um valor por campo.");
   }
   return texto;
 }
@@ -1407,16 +1470,16 @@ function seletor(rotulo, texto) {
   const entrada = valor(texto);
   if (chave(rotulo) === "destino atual") return { atual: canonizarDestino(entrada) };
   const rota = classificarRota("/" + entrada, caminus_default);
-  if (!rota) recusar("C\xF3digo inv\xE1lido. Confira o caminho ou identifique o destino atual.");
+  if (!rota) recusar2("C\xF3digo inv\xE1lido. Confira o caminho ou identifique o destino atual.");
   return { codigo: rota.codigo };
 }
 function campos2(linhas) {
   const dados = /* @__PURE__ */ new Map();
   for (const linha of linhas) {
     const par = /^(operação|operacao|código|codigo|destino atual|novo destino|destino)\s*:\s*(.+)$/iu.exec(linha);
-    if (!par) recusar("Cada linha deve conter um campo reconhecido e seu valor.");
+    if (!par) recusar2("Cada linha deve conter um campo reconhecido e seu valor.");
     const nome = chave(par[1]).replace(/^novo destino$/, "destino");
-    if (dados.has(nome)) recusar("Campo duplicado. Use uma opera\xE7\xE3o por Issue.");
+    if (dados.has(nome)) recusar2("Campo duplicado. Use uma opera\xE7\xE3o por Issue.");
     dados.set(nome, par[2].trim());
   }
   const tipo = intencao(dados.get("operacao") ?? "");
@@ -1429,24 +1492,24 @@ function campos2(linhas) {
     if (tipo === "remover" && !novo) return { tipo, seletor: alvo };
     if (tipo === "alterar" && novo) return { tipo, seletor: alvo, destino: canonizarDestino(valor(novo)) };
   }
-  return recusar("Confira os campos da opera\xE7\xE3o: destino para criar, um seletor para remover, seletor e novo destino para alterar.");
+  return recusar2("Confira os campos da opera\xE7\xE3o: destino para criar, um seletor para remover, seletor e novo destino para alterar.");
 }
 function interpretarPedido(titulo, corpo) {
   const tituloUtil = titulo.trim().replace(/^\[Caminus\]\s*/i, "");
   const texto = [tituloUtil.toLowerCase() === "caminus" ? "" : tituloUtil, corpo.trim()].filter(Boolean).join("\n");
   const linhas = texto.split(/\r?\n/).map((linha) => linha.trim()).filter(Boolean);
   if (linhas.some((linha) => /^(?:opera[çc][ãa]o|c[oó]digo|destino|novo destino)\s*:/iu.test(linha))) return campos2(linhas);
-  if (linhas.length !== 1) return recusar("Escreva uma solicita\xE7\xE3o por Issue no t\xEDtulo ou no corpo.");
+  if (linhas.length !== 1) return recusar2("Escreva uma solicita\xE7\xE3o por Issue no t\xEDtulo ou no corpo.");
   const frase = new RegExp("^(\\p{L}+)\\s+(.+)$", "u").exec(linhas[0]);
-  if (!frase) return recusar("Informe a opera\xE7\xE3o e os dados do link.");
+  if (!frase) return recusar2("Informe a opera\xE7\xE3o e os dados do link.");
   const tipo = intencao(frase[1]);
   if (tipo === "criar") return { tipo, destino: canonizarDestino(valor(frase[2])) };
   const partes = /^(?:(?:o\s+)?destino\s+do\s+|(?:o\s+)?)(c[oó]digo|destino atual)\s+(\S+)(?:\s+para\s+(\S+))?$/iu.exec(frase[2]);
-  if (!partes) return recusar("Selecione o registro por c\xF3digo ou com as palavras \u201Cdestino atual\u201D.");
+  if (!partes) return recusar2("Selecione o registro por c\xF3digo ou com as palavras \u201Cdestino atual\u201D.");
   const alvo = seletor(partes[1], partes[2]);
   if (tipo === "alterar" && partes[3]) return { tipo, seletor: alvo, destino: canonizarDestino(valor(partes[3])) };
   if (tipo === "remover" && !partes[3]) return { tipo, seletor: alvo };
-  return recusar("Confira a opera\xE7\xE3o e o novo destino.");
+  return recusar2("Confira a opera\xE7\xE3o e o novo destino.");
 }
 function estadoInicial() {
   return { versao: 1, proximo: "0", registros: [], lacunas: [], operacoes: [] };
@@ -1456,17 +1519,17 @@ function id(valor2) {
 }
 function identidade(e) {
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(e.repo) || !id(e.issue) || !id(e.titular) || !id(e.ator) || !Number.isSafeInteger(e.numero) || e.numero < 1 || !Number.isFinite(Date.parse(e.revisao))) {
-    recusar("O GitHub n\xE3o confirmou a identidade ou a revis\xE3o da solicita\xE7\xE3o.");
+    recusar2("O GitHub n\xE3o confirmou a identidade ou a revis\xE3o da solicita\xE7\xE3o.");
   }
 }
 function validarEstado(estado) {
   if (estado?.versao !== 1 || Object.hasOwn(estado, "eventos")) {
-    recusar("Estado incompat\xEDvel com o leitor nativo da vers\xE3o 1.");
+    recusar2("Estado incompat\xEDvel com o leitor nativo da vers\xE3o 1.");
   }
   conferirEmissao(estado, { emissoes: [], lacunas: [] });
 }
 function conferirEmissao(estado, diario) {
-  const falha = () => recusar("Estado administrativo inconsistente. Restaure a \xFAltima revis\xE3o \xEDntegra.");
+  const falha = () => recusar2("Estado administrativo inconsistente. Restaure a \xFAltima revis\xE3o \xEDntegra.");
   if (typeof estado.proximo !== "string" || estado.proximo.length > (maximo + 1n).toString().length || !/^(?:0|[1-9]\d*)$/.test(estado.proximo) || !Array.isArray(estado.operacoes) || !Array.isArray(estado.lacunas) || !Array.isArray(estado.registros)) falha();
   const proximo = BigInt(estado.proximo);
   if (proximo > maximo + 1n) falha();
@@ -1512,7 +1575,7 @@ async function reconciliarEstado(estado) {
     return await reconstituir([], copia.proximo);
   }
   if (copia.versao !== 2 || !campos(copia, ["versao", "proximo", "registros", "operacoes", "lacunas", "eventos"]) || !Array.isArray(copia.eventos) || copia.eventos.length === 0) {
-    recusar("Estado inv\xE1lido para reconcilia\xE7\xE3o.");
+    recusar2("Estado inv\xE1lido para reconcilia\xE7\xE3o.");
   }
   const diario = await reconstituir(copia.eventos, copia.proximo);
   conferirEmissao(copia, diario);
@@ -1528,22 +1591,23 @@ async function aplicarIssue(estado, pedido, c) {
 }
 function processarPedido(estado, pedido, c, vinculos) {
   identidade(c);
-  if (estado.operacoes.some((op) => op.repo.toLowerCase() !== c.repo.toLowerCase())) recusar("O hist\xF3rico pertence a outro reposit\xF3rio.");
+  exigirIssue(c.politica, pedido.tipo, c.ator, c.acesso);
+  if (estado.operacoes.some((op) => op.repo.toLowerCase() !== c.repo.toLowerCase())) recusar2("O hist\xF3rico pertence a outro reposit\xF3rio.");
   const antiga = estado.operacoes.find((op) => op.issue === c.issue);
   const hash = gerarHashPedido(pedido, antiga?.pedidoHash);
   if (antiga) {
     if (antiga.numero !== c.numero || antiga.titular !== c.titular) {
-      recusar("A Issue j\xE1 teve outro pedido aceito. Abra uma nova Issue.");
+      recusar2("A Issue j\xE1 teve outro pedido aceito. Abra uma nova Issue.");
     }
-    if (estado.operacoes.findLast((op) => op.codigo === antiga.codigo) !== antiga) recusar("Uma opera\xE7\xE3o posterior substituiu este resultado.");
+    if (estado.operacoes.findLast((op) => op.codigo === antiga.codigo) !== antiga) recusar2("Uma opera\xE7\xE3o posterior substituiu este resultado.");
     return estado;
   }
   const ocupados = new Set(c.ocupados.map((nome) => nome.toLowerCase()));
-  if (estado.registros.some((r) => ocupados.has(r.codigo.toLowerCase()))) recusar("Um item da raiz coincide com um c\xF3digo ativo.");
+  if (estado.registros.some((r) => ocupados.has(r.codigo.toLowerCase()))) recusar2("Um item da raiz coincide com um c\xF3digo ativo.");
   const novo = structuredClone(estado);
   let codigo;
   if (pedido.tipo === "criar") {
-    if (c.ator !== c.titular) recusar("A pessoa que abriu a Issue precisa confirmar a inclus\xE3o.");
+    if (c.ator !== c.titular) recusar2("A pessoa que abriu a Issue precisa confirmar a inclus\xE3o.");
     const emissao = alocar(novo.proximo, c.ocupados);
     codigo = emissao.codigo;
     novo.proximo = emissao.proximo;
@@ -1552,19 +1616,18 @@ function processarPedido(estado, pedido, c, vinculos) {
   } else {
     const alvo = pedido.seletor;
     if (c.manuais.some(([k, v]) => "codigo" in alvo ? k === alvo.codigo : v === alvo.atual)) {
-      recusar("Cadastro manual. Pe\xE7a a edi\xE7\xE3o do arquivo ao mantenedor.");
+      recusar2("Cadastro manual. Pe\xE7a a edi\xE7\xE3o do arquivo ao mantenedor.");
     }
     const registro = novo.registros.find((r) => "codigo" in alvo ? r.codigo === alvo.codigo : r.destino === alvo.atual);
-    if (!registro) return recusar("C\xF3digo ou destino atual n\xE3o encontrado.");
+    if (!registro) return recusar2("C\xF3digo ou destino atual n\xE3o encontrado.");
     codigo = registro.codigo;
-    if ((pedido.tipo === "remover" ? c.allowRemovals : c.allowDestinationChanges) !== true) recusar("Opera\xE7\xE3o desabilitada na pol\xEDtica.");
-    if (c.ator !== registro.titular && c.mantenedor !== true) recusar("Esta opera\xE7\xE3o exige titularidade ou permiss\xE3o de escrita.");
+    if (c.ator !== registro.titular && c.mantenedor !== true) recusar2("Esta opera\xE7\xE3o exige titularidade ou permiss\xE3o de escrita.");
     const anterior = novo.operacoes.findLast((op) => op.codigo === codigo);
-    if (Date.parse(c.revisao) <= Date.parse(anterior.aceitaEm)) recusar("O registro mudou. Confirme o pedido em uma revis\xE3o posterior.");
+    if (Date.parse(c.revisao) <= Date.parse(anterior.aceitaEm)) recusar2("O registro mudou. Confirme o pedido em uma revis\xE3o posterior.");
     if (pedido.tipo === "remover") novo.registros.splice(novo.registros.indexOf(registro), 1);
     else registro.destino = pedido.destino;
   }
-  if (!c.base) recusar("A emiss\xE3o exige a base de publica\xE7\xE3o.");
+  if (!c.base) recusar2("A emiss\xE3o exige a base de publica\xE7\xE3o.");
   const { banco } = reunir({
     base: c.base,
     aliases: caminus_default.aliasesPublicacao,
@@ -1626,11 +1689,11 @@ async function projetarDados(estado, inventario, base) {
 
 // _i.caminus/gestao/instalacao.ts
 import { execFileSync } from "node:child_process";
-import { copyFile, lstat as lstat2, mkdir, readFile, readdir as readdir2, writeFile } from "node:fs/promises";
+import { copyFile, lstat as lstat3, mkdir, readFile as readFile2, readdir as readdir2, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join as join2, relative, resolve, sep } from "node:path";
 
 // _i.caminus/build/blindagem.ts
-import { readdir, lstat } from "node:fs/promises";
+import { readdir, lstat as lstat2 } from "node:fs/promises";
 import { join } from "node:path";
 
 // _i.caminus/config/estrutura.json
@@ -1675,7 +1738,7 @@ function validarNamespaces(config = caminus_default, politica = estrutura_defaul
 }
 async function validarArvorePublica(raiz, esperados) {
   validarNamespaces();
-  if (!(await lstat(raiz)).isDirectory()) throw new Error("Raiz de publica\xE7\xE3o inv\xE1lida.");
+  if (!(await lstat2(raiz)).isDirectory()) throw new Error("Raiz de publica\xE7\xE3o inv\xE1lida.");
   const arquivos = new Set(esperados);
   const layouts = perfisDePublicacao(caminus_default.banco).map((p) => p.shard);
   const pastas = /* @__PURE__ */ new Set();
@@ -1708,7 +1771,7 @@ async function validarArvorePublica(raiz, esperados) {
       const caminho = relativo ? relativo + "/" + entrada.name : entrada.name;
       if (entrada.isDirectory() && pastas.has(caminho)) await visitar(caminho);
       else if (!entrada.isFile() || !arquivos.delete(caminho)) throw new Error("Recurso p\xFAblico imprevisto: " + caminho);
-      else if ((await lstat(join(raiz, caminho))).nlink !== 1) throw new Error("Arquivo p\xFAblico com hard link: " + caminho);
+      else if ((await lstat2(join(raiz, caminho))).nlink !== 1) throw new Error("Arquivo p\xFAblico com hard link: " + caminho);
     }
   }
   await visitar("");
@@ -1719,12 +1782,12 @@ async function validarArvorePublica(raiz, esperados) {
 var arquivoEstado = "_i.estado/operacoes.json";
 async function lerEstado(mutacao) {
   try {
-    if (!(await lstat2("_i.estado")).isDirectory() || !(await lstat2(arquivoEstado)).isFile())
+    if (!(await lstat3("_i.estado")).isDirectory() || !(await lstat3(arquivoEstado)).isFile())
       throw Error("Estado administrativo inv\xE1lido.");
-    return JSON.parse(await readFile(arquivoEstado, "utf8"));
+    return JSON.parse(await readFile2(arquivoEstado, "utf8"));
   } catch (erro) {
     if (!(erro instanceof Error) || !("code" in erro) || erro.code !== "ENOENT") throw erro;
-    const checkout = await lstat2(".git").then(() => true, (e) => {
+    const checkout = await lstat3(".git").then(() => true, (e) => {
       if (e.code !== "ENOENT") throw e;
       return false;
     });
@@ -1755,8 +1818,8 @@ async function inventariar() {
       if (item.isSymbolicLink()) throw Error("Link simb\xF3lico na \xE1rvore de cadastros manuais.");
       if (item.isDirectory()) await visitar(caminho);
       else if (item.name === caminus_default.manual.arquivo) {
-        if (!item.isFile() || (await lstat2(caminho)).size > caminus_default.dados.limiteBuildBytes) throw Error("Arquivo manual inv\xE1lido.");
-        const bytes = await readFile(caminho);
+        if (!item.isFile() || (await lstat3(caminho)).size > caminus_default.dados.limiteBuildBytes) throw Error("Arquivo manual inv\xE1lido.");
+        const bytes = await readFile2(caminho);
         const par = validarCadastroManual(caminho, bytes, caminus_default);
         if (destinos.has(par[1])) throw Error("Destino manual repetido.");
         destinos.add(par[1]);
@@ -1784,10 +1847,10 @@ async function montar(estagio, base) {
   const montagem = base === void 0 ? void 0 : basePages(base);
   const { arquivos, shards } = await projetarDados(await lerEstado(false), await inventariar(), montagem?.href);
   await mkdir(saida, { recursive: true });
-  if (!(await lstat2(saida)).isDirectory()) throw Error("Raiz de publica\xE7\xE3o inv\xE1lida.");
+  if (!(await lstat3(saida)).isDirectory()) throw Error("Raiz de publica\xE7\xE3o inv\xE1lida.");
   if ((await readdir2(saida)).length) throw Error("O est\xE1gio deve estar vazio.");
   const pathname = montagem?.pathname ?? "/";
-  const html = await readFile("404.html", "utf8");
+  const html = await readFile2("404.html", "utf8");
   if (!html.includes(caminus_default.resolvedor.marcador404)) throw Error("404 incompat\xEDvel.");
   await writeFile(join2(saida, "404.html"), pathname === "/" ? html : html.replace("<head>", '<head><meta name="caminus-base" content="' + pathname + '">'), { flag: "wx" });
   await copyFile("index.html", join2(saida, "index.html"));
@@ -1800,7 +1863,7 @@ async function montar(estagio, base) {
 }
 
 // _i.caminus/gestao/gravar.ts
-import { mkdir as mkdir2, lstat as lstat3, open, rename, unlink } from "node:fs/promises";
+import { mkdir as mkdir2, lstat as lstat4, open, rename, unlink } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 async function gravarEstado(esperado, novo, revalidar) {
   const copiaEsperado = structuredClone(esperado);
@@ -1814,7 +1877,7 @@ async function gravarEstado(esperado, novo, revalidar) {
   const texto = JSON.stringify(copiaNova, null, 2) + "\n";
   if (!isDeepStrictEqual(JSON.parse(texto), copiaNova)) throw Error("Estado sem representa\xE7\xE3o JSON exata.");
   await mkdir2("_i.estado", { recursive: true });
-  if (!(await lstat3("_i.estado")).isDirectory()) {
+  if (!(await lstat4("_i.estado")).isDirectory()) {
     throw Error("O caminho _i.estado n\xE3o \xE9 um diret\xF3rio.");
   }
   const caminhoTrava = arquivoEstado + ".lock";
@@ -2007,11 +2070,16 @@ function respostaErro(operacao, resultado, etapa) {
 async function aplicarLote(bytes, base, aceitaEm, confirmar2) {
   let bytesFixos;
   let href;
+  async function autorizar2(copia) {
+    const origem = structuredClone(await confirmar2(copia));
+    const politica = await lerGestao();
+    return { ...origem, politicaCentral: politica, contexto: delegar(politica, origem.contexto) };
+  }
   let prova;
   try {
     href = basePages(base).href;
     bytesFixos = new Uint8Array(bytes);
-    prova = structuredClone(await confirmar2(bytesFixos.slice()));
+    prova = await autorizar2(bytesFixos.slice());
     if (!contextoAtivo(prova.contexto) || !identificador(prova.revisao)) {
       return respostaErro(null, "recusado", "origem");
     }
@@ -2067,7 +2135,7 @@ async function aplicarLote(bytes, base, aceitaEm, confirmar2) {
       estado,
       r.estado,
       async () => {
-        const novaProva = await confirmar2(bytesFixos.slice());
+        const novaProva = await autorizar2(bytesFixos.slice());
         if (!isDeepStrictEqual3(novaProva, prova)) {
           return false;
         }
@@ -2331,9 +2399,6 @@ async function aplicarGitHub(bytes, base, aceitaEm, repositorio, execucao, artef
   );
 }
 
-// _i.caminus/gestao/canal-github.ts
-import { lstat as lstat4, readFile as readFile2 } from "node:fs/promises";
-
 // _i.caminus/gestao/selecionar-github.ts
 async function selecionarGitHub(p, consultar) {
   const politica = structuredClone(validarPolitica(p));
@@ -2388,39 +2453,27 @@ async function selecionarGitHub(p, consultar) {
 }
 
 // _i.caminus/gestao/canal-github.ts
-async function lerPolitica() {
-  const statDir = await lstat4("_i.actions");
-  if (!statDir.isDirectory()) {
-    throw new Error("recusado");
+async function lerPolitica(instalacao) {
+  const dados = await lerConfiguracao("institucional");
+  const origens = (Array.isArray(dados) ? dados : [dados]).filter((p) => p?.contexto?.ativa !== false).map(validarPolitica);
+  const ids = /* @__PURE__ */ new Set(), fontes = /* @__PURE__ */ new Set();
+  for (const p of origens) {
+    const chave2 = JSON.stringify([p.repo, p.workflow, p.ref, p.escopo]);
+    if (ids.has(p.contexto.instalacao) || fontes.has(chave2)) throw Error("Origem amb\xEDgua.");
+    ids.add(p.contexto.instalacao);
+    fontes.add(chave2);
   }
-  const statFile = await lstat4("_i.actions/institucional.json");
-  if (!statFile.isFile()) {
-    throw new Error("recusado");
-  }
-  const buffer = await readFile2("_i.actions/institucional.json");
-  let texto;
-  try {
-    texto = new TextDecoder("utf-8", { fatal: true }).decode(buffer);
-  } catch {
-    throw new Error("recusado");
-  }
-  const politica = validarPolitica(JSON.parse(texto));
-  let restantes = Object.keys(politica).length + Object.keys(politica.contexto).length + Object.keys(politica.contexto.permissoes).length;
-  let emString = false;
-  for (let i = 0; i < texto.length; i++) {
-    if (emString && texto[i] === "\\") i++;
-    else if (texto[i] === '"') emString = !emString;
-    else if (!emString && texto[i] === ":") restantes--;
-  }
-  if (restantes !== 0) throw new Error("recusado");
-  return politica;
+  const selecionada = instalacao ? origens.find((p) => p.contexto.instalacao === instalacao) : !Array.isArray(dados) ? origens[0] : void 0;
+  if (!selecionada) throw Error("Origem ausente ou amb\xEDgua.");
+  delegar(await lerGestao(), selecionada.contexto);
+  return selecionada;
 }
 async function selecionarCanalGitHub(ambiente) {
   try {
     const { CAMINUS_REPOSITORIO, GH_TOKEN } = ambiente;
     if (!CAMINUS_REPOSITORIO || !GH_TOKEN) throw new Error("recusado");
     const consultar = clienteGitHub(CAMINUS_REPOSITORIO, GH_TOKEN);
-    return await selecionarGitHub(await lerPolitica(), consultar);
+    return await selecionarGitHub(await lerPolitica(ambiente.CAMINUS_INSTALACAO), consultar);
   } catch {
     throw new Error("Falha ao selecionar o lote editorial.");
   }
@@ -2430,6 +2483,7 @@ async function canalGitHub(entrada, ambiente) {
     PAGES_URL,
     CAMINUS_REPOSITORIO,
     CAMINUS_EXECUCAO,
+    CAMINUS_INSTALACAO,
     CAMINUS_ARTEFATO,
     GH_TOKEN
   } = ambiente;
@@ -2459,7 +2513,7 @@ async function canalGitHub(entrada, ambiente) {
       CAMINUS_EXECUCAO,
       CAMINUS_ARTEFATO,
       GH_TOKEN,
-      lerPolitica
+      () => lerPolitica(CAMINUS_INSTALACAO)
     );
   } catch {
     return respostaErro(null, "falha", "interna");
@@ -2472,13 +2526,14 @@ function env(nome) {
   if (!valor2) throw Error("Vari\xE1vel obrigat\xF3ria ausente: " + nome);
   return valor2;
 }
-async function api(caminho) {
+async function api(caminho, verificarVinculo = false) {
   const resposta = await fetch("https://api.github.com/repos/" + env("GITHUB_REPOSITORY") + caminho, {
     headers: { Authorization: "Bearer " + env("GH_TOKEN"), Accept: "application/vnd.github+json" },
     redirect: "error",
     signal: AbortSignal.timeout(15e3)
   });
   if (!resposta.ok) throw Error("Consulta autenticada ao GitHub falhou (HTTP " + resposta.status + ").");
+  if (verificarVinculo) return resposta.status === 204;
   return resposta.json();
 }
 function id2(valor2) {
@@ -2500,10 +2555,7 @@ async function solicitar(gravar) {
   }
   const atual = await conferirIssue();
   const titulo = atual.title, corpo = atual.body ?? "";
-  const textoPolitica = await readFile3("_i.actions/politica.json", "utf8");
-  const politica = JSON.parse(textoPolitica);
-  if (!politica || typeof politica !== "object" || Array.isArray(politica) || textoPolitica.split(":").length !== 3 || Object.keys(politica).length !== 2 || !Object.hasOwn(politica, "allowRemovals") || !Object.hasOwn(politica, "allowDestinationChanges") || typeof politica.allowRemovals !== "boolean" || typeof politica.allowDestinationChanges !== "boolean")
-    throw Error("A pol\xEDtica deve conter somente allowRemovals e allowDestinationChanges, ambos booleanos e sem repeti\xE7\xE3o.");
+  const politica = await lerGestao();
   const estado = await carregarEstado(true);
   const anterior = estado.operacoes.find((op2) => op2.issue === id2(atual.id));
   if (!anterior && atual.updated_at !== e.issue.updated_at) throw Error("Revis\xE3o da Issue superada. Edite o pedido para confirmar.");
@@ -2511,13 +2563,28 @@ async function solicitar(gravar) {
   const pedido = interpretarPedido(titulo, corpo.replace("<!-- Escreva um \xFAnico pedido abaixo. Exemplo: Criar <https://example.org/guia> -->", "").trim());
   const alvo = pedido.tipo === "criar" ? void 0 : pedido.seletor;
   const registro = alvo && estado.registros.find((r) => "codigo" in alvo ? r.codigo === alvo.codigo : r.destino === alvo.atual);
-  const verificarAcesso = !anterior && registro && registro.titular !== ator;
-  async function temAcesso() {
-    if (!verificarAcesso) return false;
-    const acesso = await api("/collaborators/" + encodeURIComponent(e.sender.login) + "/permission");
-    return Boolean(acesso?.user && id2(acesso.user.id) === ator && (acesso.user.permissions?.push === true || ["admin", "write"].includes(acesso.permission)));
+  async function verificarAcesso() {
+    const nivel = politica.issues[pedido.tipo];
+    const login = e.sender.login;
+    if (!politica.issues.ativa || nivel === "nenhum" || e.sender.type !== "User" || typeof login !== "string" || !/^[a-zA-Z0-9-]+$/.test(login))
+      throw Error("Opera\xE7\xE3o desabilitada ou conta n\xE3o autorizada.");
+    const caminho = "/collaborators/" + encodeURIComponent(login);
+    let proprietario = false, colaborador = false, mantenedor = false;
+    if (nivel === "proprietario") {
+      const repo = await api("");
+      proprietario = id2(repo.id) === id2(e.repository.id) && repo.owner.type === "User" && id2(repo.owner.id) === ator;
+    }
+    if (nivel === "colaborador" || !anterior && registro && registro.titular !== ator) {
+      const permissao = await api(caminho + "/permission");
+      if (id2(permissao.user.id) !== ator) throw Error("Identidade do colaborador divergente.");
+      colaborador = await api(caminho, true);
+      mantenedor = colaborador && (permissao.user.permissions?.push === true || ["admin", "write"].includes(permissao.permission));
+    }
+    const acesso = { ator, autenticado: true, colaborador, proprietario };
+    exigirIssue(politica, pedido.tipo, ator, acesso);
+    return { acesso, mantenedor };
   }
-  const mantenedor = await temAcesso();
+  const prova = await verificarAcesso();
   const base = basePages(env("PAGES_URL")).href;
   const inventario = await inventariar();
   const { ocupados, manuais } = inventario;
@@ -2527,10 +2594,9 @@ async function solicitar(gravar) {
     numero: atual.number,
     titular: id2(atual.user.id),
     ator,
-    mantenedor,
+    ...prova,
     revisao: e.issue.updated_at,
-    allowRemovals: politica.allowRemovals,
-    allowDestinationChanges: politica.allowDestinationChanges,
+    politica,
     ocupados,
     manuais,
     base
@@ -2540,7 +2606,7 @@ async function solicitar(gravar) {
   if (gravar && !anterior) {
     await gravarEstado(estado, novo, async () => {
       const revista = await conferirIssue();
-      return revista.updated_at === e.issue.updated_at && await temAcesso() === mantenedor && await readFile3("_i.actions/politica.json", "utf8") === textoPolitica && isDeepStrictEqual4(await inventariar(), inventario);
+      return revista.updated_at === e.issue.updated_at && isDeepStrictEqual4(await verificarAcesso(), prova) && isDeepStrictEqual4(await lerGestao(), politica) && isDeepStrictEqual4(await inventariar(), inventario);
     });
   }
   console.log("Pedido verificado para " + op.codigo + ".");
